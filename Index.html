@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Ultimate Minecraft Third Person</title>
+    
+    <style>
+        body { 
+            margin: 0; 
+            overflow: hidden; 
+            background-color: #87ceeb; 
+        }
+        canvas { display: block; }
+        #controls {
+            position: absolute;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 10;
+            display: flex;
+            gap: 10px;
+        }
+        .control-button {
+            background-color: rgba(0, 0, 0, 0.5); 
+            color: white;
+            border: none;
+            padding: 15px 25px;
+            font-size: 18px;
+            cursor: pointer;
+            border-radius: 5px;
+            user-select: none;
+        }
+        #forward {
+        top: 80%;
+        }
+    </style>
+</head>
+<body>
+    <div id="controls">
+        <button class="control-button" id="left">Kiri Putar</button>
+        <button class="control-button" id="forward">Maju</button>
+        <button class="control-button" id="right">Kanan Putar</button>
+        <button class="control-button" id="jump">Lompat</button>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script>
+        // --- 1. SETUP THREE.JS BASICS ---
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 2000); // Jangkauan kamera lebih jauh
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        // Pencahayaan
+        const ambientLight = new THREE.AmbientLight(0xaaaaaa);
+        scene.add(ambientLight);
+        const directionalLight = new THREE.DirectionalLight(0xffffff, 0.5);
+        directionalLight.position.set(20, 30, 20);
+        scene.add(directionalLight);
+        
+        // --- KONSTANTA DUNIA & PEMAIN ---
+        const BLOCK_SIZE = 1;
+        // DUNIA SANGAT LUAS: 100x100 balok
+        const WORLD_WIDTH = 100; 
+        const WORLD_DEPTH = 100; 
+        const PLAYER_HEIGHT = 1.8; 
+        const PLAYER_SPEED = 0.1;
+        
+        // Kamera Third-Person
+        const CAMERA_DISTANCE = 5; 
+        const CAMERA_HEIGHT = 3; 
+
+        // Status Pemain
+        let velocityY = 0;
+        const gravity = -0.98;
+        const jumpPower = 0.45;
+        let isGrounded = false;
+        
+        // Material Balok
+        const materialGrass = new THREE.MeshLambertMaterial({ color: 0x7cfc00 }); 
+        const materialDirt = new THREE.MeshLambertMaterial({ color: 0x8b4513 });
+        const materialStone = new THREE.MeshLambertMaterial({ color: 0xa9a9a9 });
+        const materialPlayer = new THREE.MeshLambertMaterial({ color: 0xff0000 }); // Kubus Merah untuk Pemain
+        const materialWood = new THREE.MeshLambertMaterial({ color: 0x8B4513 }); // Batang Pohon
+        const materialLeaves = new THREE.MeshLambertMaterial({ color: 0x008000 }); // Daun Hijau
+        
+        // --- 2. SETUP PEMAIN (THIRD PERSON) ---
+        const playerGeometry = new THREE.BoxGeometry(BLOCK_SIZE * 0.5, PLAYER_HEIGHT, BLOCK_SIZE * 0.5);
+        const player = new THREE.Mesh(playerGeometry, materialPlayer);
+        player.position.set(0, PLAYER_HEIGHT / 2 + 1, 0); // Posisi awal di atas tanah
+        scene.add(player);
+
+        // --- 3. LOGIKA GENERASI DUNIA & POHON ---
+        
+        function getStableHeight(x, z) {
+            // Fungsi yang sama untuk bukit yang stabil
+            const baseHeight = 1; 
+            const scale = 0.05; // Skala lebih kecil untuk bukit yang lebih besar
+            const amplitude = 5; 
+            
+            let height = baseHeight + Math.sin(x * scale) * Math.cos(z * scale * 1.5) * amplitude;
+            height = Math.round(height);
+            
+            return Math.max(1, height); 
+        }
+
+        // Fungsi untuk menempatkan pohon sederhana
+        function createTree(x, y, z) {
+            // Batang Pohon (3 balok tinggi)
+            for (let i = 0; i < 3; i++) {
+                const trunk = new THREE.Mesh(new THREE.BoxGeometry(BLOCK_SIZE, BLOCK_SIZE, BLOCK_SIZE), materialWood);
+                trunk.position.set(x, y + BLOCK_SIZE / 2 + i * BLOCK_SIZE, z);
+                scene.add(trunk);
+            }
+            
+            // Daun (Kubus 3x3x3 di atas batang)
+            const leafBaseY = y + 3 * BLOCK_SIZE;
+            for (let dz = -1; dz <= 1; dz++) {
+                for (let dx = -1; dx <= 1; dx++) {
+                    for (let dy = 0; dy < 2; dy++) {
+                        // Daun (kecuali bagian paling bawah pojok)
+                        if (dy === 0 || Math.abs(dx) + Math.abs(dz) <= 2) {
+                            const leaves = new THREE.Mesh(new THREE.BoxGeometry(BLOCK_SIZE, BLOCK_SIZE, BLOCK_SIZE), materialLeaves);
+                            leaves.position.set(x + dx * BLOCK_SIZE, leafBaseY + dy * BLOCK_SIZE, z + dz * BLOCK_SIZE);
+                            scene.add(leaves);
+                        }
+                    }
+                }
+            }
+        }
+
+        function createVoxelWorld() {
+            const geometry = new THREE.BoxGeometry(BLOCK_SIZE, BLOCK_SIZE, BLOCK_SIZE);
+            
+            for (let z = -WORLD_DEPTH / 2; z < WORLD_DEPTH / 2; z++) {
+                for (let x = -WORLD_WIDTH / 2; x < WORLD_WIDTH / 2; x++) {
+                    const height = getStableHeight(x * BLOCK_SIZE, z * BLOCK_SIZE);
+                    
+                    for (let y = 0; y < height; y++) {
+                        let material;
+                        if (y === height - 1) {
+                            material = materialGrass;
+                        } else if (y >= height - 3) {
+                            material = materialDirt;
+                        } else {
+                            material = materialStone;
+                        }
+                        
+                        const cube = new THREE.Mesh(geometry, material);
+                        cube.position.set(x * BLOCK_SIZE, y * BLOCK_SIZE + BLOCK_SIZE / 2, z * BLOCK_SIZE);
+                        scene.add(cube);
+                    }
+                    
+                    // PENEMPATAN POHON (Probabilitas Rendah)
+                    if (height > 1 && Math.random() < 0.005) { // Hanya 0.5% kemungkinan
+                        // Pastikan pohon muncul di balok paling atas (rumput)
+                        createTree(x * BLOCK_SIZE, height * BLOCK_SIZE, z * BLOCK_SIZE);
+                    }
+                }
+            }
+            
+            // Set posisi awal pemain di atas balok tengah (0, 0)
+            const startHeight = getStableHeight(0, 0);
+            player.position.y = startHeight * BLOCK_SIZE + PLAYER_HEIGHT; 
+        }
+        createVoxelWorld();
+        
+        // --- 4. LOGIKA KAMERA THIRD PERSON ---
+        function updateCamera() {
+            // Target kamera: kepala pemain
+            const target = new THREE.Vector3(
+                player.position.x,
+                player.position.y,
+                player.position.z
+            );
+            
+            const playerDirection = new THREE.Vector3();
+            player.getWorldDirection(playerDirection); 
+            
+            // Posisi kamera: di belakang dan di atas pemain
+            const cameraPosition = new THREE.Vector3();
+            cameraPosition.copy(player.position)
+                .add(playerDirection.multiplyScalar(-CAMERA_DISTANCE)) 
+                .add(new THREE.Vector3(0, CAMERA_HEIGHT, 0)); 
+
+            camera.position.copy(cameraPosition);
+            camera.lookAt(target); 
+        }
+
+        // --- 5. LOGIKA GRAVITASI DAN TABRAKAN STABIL ---
+        function checkGroundCollision() {
+            const px = player.position.x;
+            const pz = player.position.z;
+
+            // Hitung ketinggian tanah yang seharusnya di posisi ini
+            const groundHeight = getStableHeight(px, pz);
+
+            // Ketinggian Y (World) di mana kaki pemain seharusnya berada
+            const floorY = groundHeight * BLOCK_SIZE + (BLOCK_SIZE / 2); 
+            
+            if (player.position.y - (PLAYER_HEIGHT / 2) <= floorY) {
+                // Posisikan tepat di atas tanah
+                player.position.y = floorY + (PLAYER_HEIGHT / 2); 
+                velocityY = 0;
+                isGrounded = true;
+                return true;
+            }
+            
+            isGrounded = false;
+            return false;
+        }
+
+        // --- 6. KONTROL DAN ANIMASI UTAMA ---
+        let moveState = { forward: false, backward: false, left: false, right: false, jump: false };
+        
+        function animate() {
+            requestAnimationFrame(animate);
+
+            // Gravitasi
+            if (!isGrounded) {
+                 velocityY += gravity * 0.02; 
+                 player.position.y += velocityY * 0.05;
+            }
+            
+            // Cek Tabrakan Tanah
+            checkGroundCollision();
+
+            // Lompat
+            if (moveState.jump && isGrounded) {
+                velocityY = jumpPower;
+                isGrounded = false;
+            }
+            
+            // Pergerakan Horizontal
+            if (moveState.forward) {
+                player.translateZ(PLAYER_SPEED); 
+            }
+            if (moveState.backward) {
+                player.translateZ(-PLAYER_SPEED);
+            }
+            
+            // Rotasi (menggunakan tombol Kiri/Kanan)
+            if (moveState.left) {
+                player.rotation.y += 0.05;
+            }
+            if (moveState.right) {
+                player.rotation.y -= 0.05;
+            }
+
+            // Update Kamera Third Person
+            updateCamera();
+
+            renderer.render(scene, camera);
+        }
+
+        // --- 7. EVENT LISTENER ---
+        function handleInput(key, state) {
+            if (key === 'w' || key === 'W' || key === 'ArrowUp' || key === 'forward') {
+                moveState.forward = state;
+            }
+            if (key === 's' || key === 'S' || key === 'ArrowDown' || key === 'backward') {
+                moveState.backward = state;
+            }
+            if (key === 'a' || key === 'A' || key === 'ArrowLeft' || key === 'left') {
+                moveState.left = state;
+            }
+            if (key === 'd' || key === 'D' || key === 'ArrowRight' || key === 'right') {
+                moveState.right = state;
+            }
+            if (key === ' ' || key === 'jump') {
+                moveState.jump = state;
+            }
+        }
+        
+        // Listener Keyboard dan Tombol Layar (disingkat)
+        document.addEventListener('keydown', (e) => handleInput(e.key, true));
+        document.addEventListener('keyup', (e) => handleInput(e.key, false));
+        
+        // Tambahkan fungsi untuk tombol sentuh
+        ['forward', 'backward', 'left', 'right', 'jump'].forEach(id => {
+            const btn = document.getElementById(id);
+            if (btn) {
+                btn.addEventListener('touchstart', (e) => { e.preventDefault(); handleInput(id, true); });
+                btn.addEventListener('touchend', (e) => { e.preventDefault(); handleInput(id, false); });
+            }
+        });
+
+        // Handle window resize
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        // Mulai animasi
+        animate();
+    </script>
+</body>
+</html>
